@@ -20,6 +20,11 @@ The supported architecture is:
 backends and load-balances requests across those backend URLs. It does not
 derive tenant ids, inject `X-Scope-OrgID`, or publish tenant-specific paths.
 
+Traefik probes `/ready` on every backend and routes only to members that answer
+`200`, so a failed or unready Mimir member stops receiving traffic within
+seconds while the others keep serving. When no member is ready the gateway
+answers `503`. See `ARCHITECTURE.md` for the detection bounds and limits.
+
 For operational inspection, `show-gateway-routes` reports:
 
 - `remote-app`

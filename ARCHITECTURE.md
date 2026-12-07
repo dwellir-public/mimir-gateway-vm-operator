@@ -35,13 +35,32 @@ checkout or synchronized source manifest is required.
 ## Configuration Flow
 
 The operator may set `external-url`, `traefik-port`, and `log-level`. The charm
-renders static Traefik configuration plus relation-scoped dynamic route files.
-Each route file publishes the same shared `/api/v1/push` and `/prometheus`
-paths, but relation-scoped files keep ownership and pruning simple as consumer
-relations are added or removed. Dynamic route files rely on Traefik's file
-provider watch support for in-place reloads, so consumer relation churn does
-not require restarting the Traefik service. Only static config or systemd unit
-changes trigger a service restart.
+renders static Traefik configuration plus one shared dynamic route file,
+`mimir.yml`, while at least one consumer is related. Every consumer uses the
+same `/api/v1/push` and `/prometheus` paths and the same backends, so the file
+holds one set of routers and one backend service. Route files named
+`relation-<id>.yml` from earlier revisions are removed on the next reconcile.
+Dynamic route files rely on Traefik's file provider watch support for in-place
+reloads, so backend and consumer changes do not require restarting the Traefik
+service. Only static config or systemd unit changes trigger a service restart.
+
+## Backend Health Selection
+
+The `backend` relation is discovery data: it lists the Mimir members that
+exist, not the members that can serve. A failed Mimir process leaves its Juju
+unit and its URL in the relation, and the affected machine may be unable to run
+charm hooks at all.
+
+Traefik therefore selects backends at runtime. It requests `/ready` on every
+member every 5 seconds with a 2 second timeout and routes only to members that
+answer `200`. A member that refuses connections, times out, or reports not
+ready is removed from selection within about 7 seconds. Traefik keeps probing
+excluded members and returns one to service after its next successful probe.
+When no member is ready, the gateway answers `503` immediately.
+
+Requests that reach a member in the window before it is excluded can still
+fail. Readiness also has limits: a `200` from `/ready` does not establish
+writable storage, successful ingestion, or complete query results.
 
 ## Upgrade And Recovery
 

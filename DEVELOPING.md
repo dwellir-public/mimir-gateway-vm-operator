@@ -41,6 +41,22 @@ By default it looks for:
 
 Override those paths with `CHARM_PATH`, `MIMIR_CHARM_PATH`, or `ALLOY_CHARM_PATH`.
 
+## Readiness routing tests
+
+`tests/integration/test_readiness_routing.py` runs a real Traefik binary against
+loopback mock Mimir members, using the configuration the charm renders. It needs
+no Juju model and skips unless `TRAEFIK_BINARY` points at a Traefik binary of
+the version in `src/traefik.py`:
+
+```bash
+TRAEFIK_BINARY=/path/to/traefik uv run pytest tests/integration/test_readiness_routing.py -v
+```
+
+`tests/integration/test_backend_failover.py` stops members of a real three-unit
+Mimir cluster in a temporary model. Clustered Mimir needs shared object storage,
+so the test skips unless `GARAGE_CHARM_PATH` points at a Garage charm artifact.
+Run it only against a disposable controller.
+
 ## Retained-model lifecycle regression
 
 The lifecycle test refreshes an existing gateway with a built local artifact.

@@ -26,6 +26,10 @@ from rule_bridge import PrometheusRuleBridge
 
 logger = logging.getLogger(__name__)
 RULE_DESTINATION_WAITING_MESSAGE = "waiting for Mimir alert-rule destination"
+# Every consumer shares the same paths and backends, so one route file with one
+# backend service gives Traefik a single health state per Mimir member.
+SHARED_ROUTE_NAME = "mimir"
+SHARED_ROUTE_FILE = f"{SHARED_ROUTE_NAME}.yml"
 
 
 @dataclass(frozen=True)
@@ -280,12 +284,6 @@ class MimirGatewayVmCharm(ops.CharmBase):
         """Return live consumers, excluding relations Juju has confirmed gone."""
         return [r for r in self.model.relations.get("receive-remote-write", []) if r.active]
 
-    def _relation_route_name(self, relation: ops.Relation) -> str:
-        return f"relation-{relation.id}"
-
-    def _relation_route_file(self, relation: ops.Relation) -> str:
-        return f"{self._relation_route_name(relation)}.yml"
-
     def _relation_write_url(self, relation: ops.Relation) -> str:
         return f"{self._external_url_base()}/api/v1/push"
 
@@ -303,8 +301,8 @@ class MimirGatewayVmCharm(ops.CharmBase):
                     "backend-urls": backend_urls,
                     "relation-id": relation.id,
                     "remote-app": remote_app_name,
-                    "route-file": self._relation_route_file(relation),
-                    "route-name": self._relation_route_name(relation),
+                    "route-file": SHARED_ROUTE_FILE,
+                    "route-name": SHARED_ROUTE_NAME,
                     "write-url": self._relation_write_url(relation),
                     "query-url": self._relation_query_url(relation),
                 }
@@ -319,7 +317,7 @@ class MimirGatewayVmCharm(ops.CharmBase):
             traefik.ensure_directories()
             static_changed = traefik.write_static_config(render_static_config(entrypoint_port=80))
             unit_changed = traefik.write_systemd_unit(render_systemd_unit())
-            rendered = self._render_relation_dynamic_configs(backend_urls)
+            rendered = self._render_dynamic_configs(backend_urls)
             traefik.prune_dynamic_configs(keep=set(rendered))
             dynamic_changed = False
             for filename, content in rendered.items():
@@ -346,15 +344,16 @@ class MimirGatewayVmCharm(ops.CharmBase):
             return False
         return True
 
-    def _render_relation_dynamic_configs(self, backend_urls: list[str]) -> dict[str, str]:
-        rendered: dict[str, str] = {}
-        for relation in self._remote_write_relations():
-            filename = self._relation_route_file(relation)
-            rendered[filename] = render_dynamic_config(
-                route_name=self._relation_route_name(relation),
+    def _render_dynamic_configs(self, backend_urls: list[str]) -> dict[str, str]:
+        """Render the shared route file while at least one consumer is related."""
+        if not self._remote_write_relations():
+            return {}
+        return {
+            SHARED_ROUTE_FILE: render_dynamic_config(
+                route_name=SHARED_ROUTE_NAME,
                 backend_urls=backend_urls,
             )
-        return rendered
+        }
 
     def _publish_consumer_data(self, source_relation: ops.Relation | None = None) -> None:
         """Target steady source publication; retain full fallback for endpoint changes."""

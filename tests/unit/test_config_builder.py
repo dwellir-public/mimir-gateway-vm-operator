@@ -1,4 +1,5 @@
 import pytest
+import yaml
 
 from config_builder import format_backend_url, render_dynamic_config, render_static_config
 
@@ -73,6 +74,36 @@ def test_render_dynamic_config_renders_multiple_backends():
         '          - url: "http://10.0.0.10:9009"',
         '          - url: "http://10.0.0.11:9009"',
     ]
+
+
+def test_render_dynamic_config_probes_backend_readiness():
+    rendered = render_dynamic_config(
+        route_name="shared",
+        backend_urls=["http://10.0.0.10:9009", "http://10.0.0.11:9009"],
+    )
+    document = yaml.safe_load(rendered)
+    load_balancer = document["http"]["services"]["shared"]["loadBalancer"]
+    assert load_balancer["healthCheck"] == {
+        "path": "/ready",
+        "status": 200,
+        "interval": "5s",
+        "timeout": "2s",
+        "followRedirects": False,
+    }
+    assert load_balancer["servers"] == [
+        {"url": "http://10.0.0.10:9009"},
+        {"url": "http://10.0.0.11:9009"},
+    ]
+
+
+def test_render_dynamic_config_routes_every_path_to_the_health_checked_service():
+    rendered = render_dynamic_config(
+        route_name="shared",
+        backend_urls=["http://10.0.0.10:9009"],
+    )
+    document = yaml.safe_load(rendered)
+    assert set(document["http"]["services"]) == {"shared"}
+    assert {router["service"] for router in document["http"]["routers"].values()} == {"shared"}
 
 
 @pytest.mark.parametrize(

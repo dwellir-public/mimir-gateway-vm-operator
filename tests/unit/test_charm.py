@@ -8,6 +8,7 @@ from cosl import LZMABase64
 from ops import testing
 from ops.testing import PeerRelation, Relation
 
+import traefik
 from charm import MimirGatewayVmCharm
 from rule_bridge import CACHE_KEY, CACHE_VALUE_LIMIT
 
@@ -105,15 +106,13 @@ def test_start_renders_shared_dynamic_configs(monkeypatch):
         testing.State(relations=[backend, same_model_relation, second_relation]),
     )
     assert calls == []
-    assert len(written) == 2
-    assert all("PathPrefix(`/api/v1/push`)" in content for content in written.values())
-    assert all("PathPrefix(`/prometheus/api/v1`)" in content for content in written.values())
-    assert all(
-        "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)" in content
-        for content in written.values()
-    )
-    assert all("X-Scope-OrgID" not in content for content in written.values())
-    assert all("/tenants/" not in content for content in written.values())
+    assert set(written) == {"mimir.yml"}
+    content = written["mimir.yml"]
+    assert "PathPrefix(`/api/v1/push`)" in content
+    assert "PathPrefix(`/prometheus/api/v1`)" in content
+    assert "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)" in content
+    assert "X-Scope-OrgID" not in content
+    assert "/tenants/" not in content
     assert state.unit_status.name == "active"
 
 
@@ -308,24 +307,17 @@ def test_grafana_source_relation_keeps_shared_url_when_multiple_consumers_exist(
     assert relation_out.local_unit_data["grafana_source_host"] == "http://10.0.0.20:80/prometheus"
 
 
-def test_configure_writes_distinct_dynamic_file_per_relation(monkeypatch, tmp_path):
-    written = {}
-
-    monkeypatch.setattr("charm.traefik.ensure_directories", lambda: None)
-    monkeypatch.setattr("charm.traefik.write_static_config", lambda _content: False)
-    monkeypatch.setattr("charm.traefik.write_systemd_unit", lambda _content: False)
-    monkeypatch.setattr("charm.traefik.prune_dynamic_configs", lambda keep: False)
-    monkeypatch.setattr(
-        "charm.traefik.write_dynamic_config",
-        lambda filename, content: written.setdefault(filename, content) or True,
-    )
-    monkeypatch.setattr("charm.traefik.start", lambda: None)
-    monkeypatch.setattr("charm.traefik.get_version", lambda: None)
+def test_configure_writes_one_health_checked_route_file_for_all_consumers(monkeypatch):
     monkeypatch.setattr("charm.traefik.is_active", lambda: True)
     monkeypatch.setattr("charm.MimirGatewayVmCharm._publish_consumer_data", lambda _self: None)
 
     ctx = _context()
-    backend = _backend_relation()
+    backend = Relation(
+        "backend",
+        interface="mimir_gateway_backend",
+        remote_app_name="mimir-vm",
+        remote_app_data={"urls": '["http://10.0.0.10:9009", "http://10.0.0.11:9009"]'},
+    )
     rel1 = _remote_write_relation()
     rel2 = Relation(
         "receive-remote-write",
@@ -333,23 +325,50 @@ def test_configure_writes_distinct_dynamic_file_per_relation(monkeypatch, tmp_pa
         remote_app_name="otel",
     )
     ctx.run(ctx.on.start(), testing.State(relations=[backend, rel1, rel2]))
-    assert set(written) == {f"relation-{rel1.id}.yml", f"relation-{rel2.id}.yml"}
-    assert "PathPrefix(`/api/v1/push`)" in written[f"relation-{rel1.id}.yml"]
-    assert "PathPrefix(`/prometheus/api/v1`)" in written[f"relation-{rel1.id}.yml"]
-    assert (
-        "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)"
-        in written[f"relation-{rel1.id}.yml"]
+
+    route_files = sorted(traefik.TRAEFIK_DYNAMIC_DIR.glob("*.yml"))
+    assert [path.name for path in route_files] == ["mimir.yml"]
+    document = yaml.safe_load(route_files[0].read_text())
+    assert set(document["http"]["services"]) == {"mimir"}
+    load_balancer = document["http"]["services"]["mimir"]["loadBalancer"]
+    assert load_balancer["healthCheck"]["path"] == "/ready"
+    assert load_balancer["servers"] == [
+        {"url": "http://10.0.0.10:9009"},
+        {"url": "http://10.0.0.11:9009"},
+    ]
+
+
+def test_upgrade_replaces_legacy_relation_route_files_with_shared_route(monkeypatch):
+    monkeypatch.setattr("charm.traefik.is_active", lambda: True)
+    monkeypatch.setattr(
+        "charm.MimirGatewayVmCharm._publish_consumer_data",
+        lambda _self, source_relation=None: None,
     )
-    assert "X-Scope-OrgID" not in written[f"relation-{rel1.id}.yml"]
-    assert "/tenants/" not in written[f"relation-{rel1.id}.yml"]
-    assert "PathPrefix(`/api/v1/push`)" in written[f"relation-{rel2.id}.yml"]
-    assert "PathPrefix(`/prometheus/api/v1`)" in written[f"relation-{rel2.id}.yml"]
-    assert (
-        "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)"
-        in written[f"relation-{rel2.id}.yml"]
+    traefik.ensure_directories()
+    legacy = traefik.TRAEFIK_DYNAMIC_DIR / "relation-7.yml"
+    legacy.write_text("http:\n", encoding="utf-8")
+
+    ctx = _context()
+    ctx.run(
+        ctx.on.upgrade_charm(),
+        testing.State(relations=[_backend_relation(), _remote_write_relation()]),
     )
-    assert "X-Scope-OrgID" not in written[f"relation-{rel2.id}.yml"]
-    assert "/tenants/" not in written[f"relation-{rel2.id}.yml"]
+
+    assert not legacy.exists()
+    shared = traefik.TRAEFIK_DYNAMIC_DIR / "mimir.yml"
+    assert "healthCheck" in shared.read_text()
+
+
+def test_configure_removes_shared_route_when_no_consumer_remains(monkeypatch):
+    monkeypatch.setattr("charm.traefik.is_active", lambda: True)
+    traefik.ensure_directories()
+    shared = traefik.TRAEFIK_DYNAMIC_DIR / "mimir.yml"
+    shared.write_text("http:\n", encoding="utf-8")
+
+    ctx = _context()
+    ctx.run(ctx.on.config_changed(), testing.State(relations=[_backend_relation()]))
+
+    assert not shared.exists()
 
 
 def test_show_gateway_routes_action_reports_shared_urls(monkeypatch):
@@ -378,8 +397,8 @@ def test_show_gateway_routes_action_reports_shared_urls(monkeypatch):
             "query-url": "http://10.0.0.20:80/prometheus",
             "relation-id": relation.id,
             "remote-app": "alloy-vm",
-            "route-file": f"relation-{relation.id}.yml",
-            "route-name": f"relation-{relation.id}",
+            "route-file": "mimir.yml",
+            "route-name": "mimir",
             "write-url": "http://10.0.0.20:80/api/v1/push",
         }
     ]

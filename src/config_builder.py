@@ -11,6 +11,13 @@ TRAEFIK_STATIC_CONFIG_PATH = TRAEFIK_CONFIG_DIR / "traefik.yml"
 TRAEFIK_SYSTEMD_UNIT_PATH = Path("/etc/systemd/system/traefik.service")
 _ROUTE_NAME_PATTERN = re.compile(r"^[0-9A-Za-z-]+$")
 
+# Juju relation data only says which members exist. Traefik probes each member's
+# Mimir readiness endpoint and routes to the ones that currently answer 200, so a
+# failed member stops receiving traffic without any charm hook having to run.
+BACKEND_READINESS_PATH = "/ready"
+BACKEND_READINESS_INTERVAL = "5s"
+BACKEND_READINESS_TIMEOUT = "2s"
+
 
 def render_static_config(*, entrypoint_port: int) -> str:
     """Render the static Traefik configuration."""
@@ -78,7 +85,7 @@ def render_dynamic_config(
     route_name: str,
     backend_urls: list[str],
 ) -> str:
-    """Render one relation-scoped dynamic Traefik route."""
+    """Render the dynamic Traefik routes and their readiness-checked backend service."""
     route_name = _validate_route_name(route_name)
     backend_urls = _validate_backend_urls(backend_urls)
 
@@ -105,6 +112,12 @@ def render_dynamic_config(
         f"    {route_name}:",
         "      loadBalancer:",
         "        passHostHeader: true",
+        "        healthCheck:",
+        f"          path: {BACKEND_READINESS_PATH}",
+        "          status: 200",
+        f"          interval: {BACKEND_READINESS_INTERVAL}",
+        f"          timeout: {BACKEND_READINESS_TIMEOUT}",
+        "          followRedirects: false",
         "        servers:",
     ]
     for url in backend_urls:
