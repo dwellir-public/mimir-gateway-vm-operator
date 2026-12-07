@@ -25,6 +25,10 @@ provides:
   grafana-source:
     interface: grafana_datasource
     optional: true
+  machine-observability:
+    interface: machine_observability
+    optional: true
+    description: Declare the Traefik journal to a machine-subordinate collector that ships it to Loki.
 
 requires:
   backend:

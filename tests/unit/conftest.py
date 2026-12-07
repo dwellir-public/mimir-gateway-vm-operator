@@ -26,3 +26,4 @@ def isolate_traefik_side_effects(monkeypatch, tmp_path):
     monkeypatch.setattr(charm.traefik, "restart", lambda: None)
     monkeypatch.setattr(charm.traefik, "is_active", lambda: False)
     monkeypatch.setattr(charm.traefik, "get_version", lambda: None)
+    monkeypatch.setattr(charm.traefik, "read_metrics", lambda: None)

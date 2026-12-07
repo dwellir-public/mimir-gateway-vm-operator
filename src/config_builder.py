@@ -11,28 +11,86 @@ TRAEFIK_STATIC_CONFIG_PATH = TRAEFIK_CONFIG_DIR / "traefik.yml"
 TRAEFIK_SYSTEMD_UNIT_PATH = Path("/etc/systemd/system/traefik.service")
 _ROUTE_NAME_PATTERN = re.compile(r"^[0-9A-Za-z-]+$")
 
+# Juju relation data only says which members exist. Traefik probes each member's
+# Mimir readiness endpoint and routes to the ones that currently answer 200, so a
+# failed member stops receiving traffic without any charm hook having to run.
+BACKEND_READINESS_PATH = "/ready"
+BACKEND_READINESS_INTERVAL = "5s"
+BACKEND_READINESS_TIMEOUT = "2s"
 
-def render_static_config(*, entrypoint_port: int) -> str:
+# A member that fails between two probes still receives requests until the next
+# probe excludes it. Read routes retry those requests on another member. Traefik
+# retries only when no response arrived, never on an HTTP error status. The push
+# route is not retried: a write that failed in transit may have been accepted.
+READ_RETRY_ATTEMPTS = 3
+READ_RETRY_INITIAL_INTERVAL = "100ms"
+
+# Metrics are served on loopback only: the public listener has no authentication.
+METRICS_ENTRYPOINT = "metrics"
+TRAEFIK_METRICS_PORT = 8082
+# Access logs record failed requests only. Traefik 3.6 reports no retry count in
+# access logs or metrics, so a read that succeeded on retry leaves no trace; the
+# member's failed health checks are logged instead. The kept fields identify
+# the client, route, selected backend and outcome. Paths, query strings, headers
+# and bodies are never logged, so PromQL and remote-write contents stay private.
+ACCESS_LOG_FIELDS = (
+    "StartUTC",
+    "ClientHost",
+    "RequestMethod",
+    "RouterName",
+    "ServiceName",
+    "ServiceURL",
+    "DownstreamStatus",
+    "OriginStatus",
+    "Duration",
+)
+
+
+def render_static_config(*, entrypoint_port: int, metrics_port: int = TRAEFIK_METRICS_PORT) -> str:
     """Render the static Traefik configuration."""
-    return "\n".join(
+    lines = [
+        "entryPoints:",
+        "  web:",
+        f'    address: ":{entrypoint_port}"',
+        f"  {METRICS_ENTRYPOINT}:",
+        f'    address: "127.0.0.1:{metrics_port}"',
+        "",
+        "providers:",
+        "  file:",
+        f"    directory: {TRAEFIK_DYNAMIC_DIR}",
+        "    watch: true",
+        "",
+        "api:",
+        "  dashboard: false",
+        "",
+        "log:",
+        "  level: INFO",
+        # Alert rules read fields such as targetURL from these lines.
+        "  format: json",
+        "",
+        "metrics:",
+        "  prometheus:",
+        f"    entryPoint: {METRICS_ENTRYPOINT}",
+        "    addServicesLabels: true",
+        "",
+        "accessLog:",
+        "  format: json",
+        "  filters:",
+        "    statusCodes:",
+        '      - "400-599"',
+        "  fields:",
+        "    defaultMode: drop",
+        "    names:",
+    ]
+    lines.extend(f"      {field}: keep" for field in ACCESS_LOG_FIELDS)
+    lines.extend(
         [
-            "entryPoints:",
-            "  web:",
-            f'    address: ":{entrypoint_port}"',
-            "",
-            "providers:",
-            "  file:",
-            f"    directory: {TRAEFIK_DYNAMIC_DIR}",
-            "    watch: true",
-            "",
-            "api:",
-            "  dashboard: false",
-            "",
-            "log:",
-            "  level: INFO",
+            "    headers:",
+            "      defaultMode: drop",
             "",
         ]
     )
+    return "\n".join(lines)
 
 
 def _validate_route_name(route_name: str) -> str:
@@ -78,7 +136,7 @@ def render_dynamic_config(
     route_name: str,
     backend_urls: list[str],
 ) -> str:
-    """Render one relation-scoped dynamic Traefik route."""
+    """Render the dynamic Traefik routes and their readiness-checked backend service."""
     route_name = _validate_route_name(route_name)
     backend_urls = _validate_backend_urls(backend_urls)
 
@@ -95,16 +153,32 @@ def render_dynamic_config(
         "        - web",
         '      rule: "PathPrefix(`/prometheus/api/v1`)"',
         f"      service: {route_name}",
+        "      middlewares:",
+        f"        - {route_name}-read-retry",
         f"    {route_name}-ruler-read:",
         "      entryPoints:",
         "        - web",
         '      rule: "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)"',
         f"      service: {route_name}",
+        "      middlewares:",
+        f"        - {route_name}-read-retry",
+        "",
+        "  middlewares:",
+        f"    {route_name}-read-retry:",
+        "      retry:",
+        f"        attempts: {READ_RETRY_ATTEMPTS}",
+        f"        initialInterval: {READ_RETRY_INITIAL_INTERVAL}",
         "",
         "  services:",
         f"    {route_name}:",
         "      loadBalancer:",
         "        passHostHeader: true",
+        "        healthCheck:",
+        f"          path: {BACKEND_READINESS_PATH}",
+        "          status: 200",
+        f"          interval: {BACKEND_READINESS_INTERVAL}",
+        f"          timeout: {BACKEND_READINESS_TIMEOUT}",
+        "          followRedirects: false",
         "        servers:",
     ]
     for url in backend_urls:

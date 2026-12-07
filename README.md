@@ -20,6 +20,11 @@ The supported architecture is:
 backends and load-balances requests across those backend URLs. It does not
 derive tenant ids, inject `X-Scope-OrgID`, or publish tenant-specific paths.
 
+Traefik probes `/ready` on every backend and routes only to members that answer
+`200`, so a failed or unready Mimir member stops receiving traffic within
+seconds while the others keep serving. When no member is ready the gateway
+answers `503`. See `ARCHITECTURE.md` for the detection bounds and limits.
+
 For operational inspection, `show-gateway-routes` reports:
 
 - `remote-app`
@@ -36,6 +41,28 @@ For operational inspection, `show-gateway-routes` reports:
 - `receive-remote-write` (provided): `prometheus_remote_write`
 - `mimir-alert-rules` (required): `prometheus_remote_write`
 - `grafana-source` (provided): `grafana_datasource`
+- `machine-observability` (provided): `machine_observability`
+
+`machine-observability` declares the `traefik.service` journal to a subordinate
+collector, which ships it to Loki. It declares no metrics endpoint: gateway
+metrics would be written to Mimir through this gateway, which cannot report its
+own outage. Relate the collector to Loki, not to this gateway's
+`receive-remote-write`:
+
+```bash
+juju integrate mimir-gateway-vm:juju-info alloy-sub:juju-info
+juju integrate mimir-gateway-vm:machine-observability alloy-sub:machine-observability
+juju integrate alloy-sub:send-loki-logs <loki>:loki_push_api
+```
+
+The same relation ships three Loki alert rules for the gateway:
+`MimirGatewayBackendNotReady`, `MimirGatewayNoReadyBackends`, and
+`MimirGatewayServerErrors`.
+
+Unit status reports how many configured backends are ready, for example
+`gateway degraded: 2/3 backends ready`. See `ARCHITECTURE.md` for the status
+meanings, the access log fields, and the limits of monitoring the gateway
+through itself.
 
 `backend` is the Traefik data plane and supplies backend URLs. The gateway
 publishes fixed `/api/v1/push` and `/prometheus` frontend paths on

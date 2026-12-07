@@ -12,20 +12,31 @@ from dataclasses import dataclass
 from typing import TypeGuard
 
 import ops
+from charms.dwellir_observability.v0.machine_observability import (
+    MachineObservabilityPayload,
+    MachineObservabilityProvider,
+    SourceTopology,
+)
 from charms.prometheus_k8s.v1.prometheus_remote_write import PrometheusRemoteWriteConsumer
 
 import traefik
+from backend_health import summarize
 from config_builder import (
     format_backend_url,
     render_dynamic_config,
     render_static_config,
     render_systemd_unit,
 )
+from observability import build_alert_artifacts
 from remote_write import RemoteWriteProvider
 from rule_bridge import PrometheusRuleBridge
 
 logger = logging.getLogger(__name__)
 RULE_DESTINATION_WAITING_MESSAGE = "waiting for Mimir alert-rule destination"
+# Every consumer shares the same paths and backends, so one route file with one
+# backend service gives Traefik a single health state per Mimir member.
+SHARED_ROUTE_NAME = "mimir"
+SHARED_ROUTE_FILE = f"{SHARED_ROUTE_NAME}.yml"
 
 
 @dataclass(frozen=True)
@@ -48,6 +59,20 @@ class MimirGatewayVmCharm(ops.CharmBase):
             forward_alert_rules=False,
         )
         self.rule_bridge = PrometheusRuleBridge(self)
+        # The library writes the application databag on every refresh, which only
+        # the leader may do, so followers get no payload factory.
+        self.machine_observability = MachineObservabilityProvider(
+            self,
+            payload_factory=(
+                self._machine_observability_payload if self.unit.is_leader() else None
+            ),
+            # The library annotates bound events as HookEvent.
+            refresh_events=[  # pyright: ignore[reportArgumentType]
+                self.on.config_changed,
+                self.on.upgrade_charm,
+                self.on.leader_elected,
+            ],
+        )
         framework.observe(self.on.install, self._on_install)
         framework.observe(self.on.start, self._on_start)
         framework.observe(self.on.config_changed, self._on_config_changed)
@@ -280,12 +305,6 @@ class MimirGatewayVmCharm(ops.CharmBase):
         """Return live consumers, excluding relations Juju has confirmed gone."""
         return [r for r in self.model.relations.get("receive-remote-write", []) if r.active]
 
-    def _relation_route_name(self, relation: ops.Relation) -> str:
-        return f"relation-{relation.id}"
-
-    def _relation_route_file(self, relation: ops.Relation) -> str:
-        return f"{self._relation_route_name(relation)}.yml"
-
     def _relation_write_url(self, relation: ops.Relation) -> str:
         return f"{self._external_url_base()}/api/v1/push"
 
@@ -303,8 +322,8 @@ class MimirGatewayVmCharm(ops.CharmBase):
                     "backend-urls": backend_urls,
                     "relation-id": relation.id,
                     "remote-app": remote_app_name,
-                    "route-file": self._relation_route_file(relation),
-                    "route-name": self._relation_route_name(relation),
+                    "route-file": SHARED_ROUTE_FILE,
+                    "route-name": SHARED_ROUTE_NAME,
                     "write-url": self._relation_write_url(relation),
                     "query-url": self._relation_query_url(relation),
                 }
@@ -319,7 +338,7 @@ class MimirGatewayVmCharm(ops.CharmBase):
             traefik.ensure_directories()
             static_changed = traefik.write_static_config(render_static_config(entrypoint_port=80))
             unit_changed = traefik.write_systemd_unit(render_systemd_unit())
-            rendered = self._render_relation_dynamic_configs(backend_urls)
+            rendered = self._render_dynamic_configs(backend_urls)
             traefik.prune_dynamic_configs(keep=set(rendered))
             dynamic_changed = False
             for filename, content in rendered.items():
@@ -346,15 +365,16 @@ class MimirGatewayVmCharm(ops.CharmBase):
             return False
         return True
 
-    def _render_relation_dynamic_configs(self, backend_urls: list[str]) -> dict[str, str]:
-        rendered: dict[str, str] = {}
-        for relation in self._remote_write_relations():
-            filename = self._relation_route_file(relation)
-            rendered[filename] = render_dynamic_config(
-                route_name=self._relation_route_name(relation),
+    def _render_dynamic_configs(self, backend_urls: list[str]) -> dict[str, str]:
+        """Render the shared route file while at least one consumer is related."""
+        if not self._remote_write_relations():
+            return {}
+        return {
+            SHARED_ROUTE_FILE: render_dynamic_config(
+                route_name=SHARED_ROUTE_NAME,
                 backend_urls=backend_urls,
             )
-        return rendered
+        }
 
     def _publish_consumer_data(self, source_relation: ops.Relation | None = None) -> None:
         """Target steady source publication; retain full fallback for endpoint changes."""
@@ -408,12 +428,45 @@ class MimirGatewayVmCharm(ops.CharmBase):
         if backend is None:
             self.unit.status = ops.WaitingStatus("waiting for backend relation data")
             return
-        backend_count = len(backend.urls)
-        tenant_count = len(self._remote_write_relations())
-        self.unit.status = ops.ActiveStatus(
-            "gateway ready: "
-            f"{backend_count} active {self._pluralize('backend', backend_count)}, "
-            f"{tenant_count} {self._pluralize('consumer', tenant_count)} served"
+        consumers = len(self._remote_write_relations())
+        served = f"{consumers} {self._pluralize('consumer', consumers)} served"
+        readiness = summarize(
+            traefik.read_metrics(),
+            service=f"{SHARED_ROUTE_NAME}@file",
+            backend_urls=backend.urls,
+        )
+        if readiness is None:
+            # Relation data lists members; it does not show that they can serve.
+            configured = len(backend.urls)
+            self.unit.status = ops.ActiveStatus(
+                f"gateway ready: {configured} configured "
+                f"{self._pluralize('backend', configured)}, {served}"
+            )
+            return
+        ratio = f"{readiness.ready}/{readiness.configured} backends ready"
+        if readiness.ready == 0:
+            self.unit.status = ops.BlockedStatus(f"no ready backends: {ratio}, {served}")
+        elif readiness.ready < readiness.configured:
+            self.unit.status = ops.ActiveStatus(f"gateway degraded: {ratio}, {served}")
+        else:
+            self.unit.status = ops.ActiveStatus(f"gateway ready: {ratio}, {served}")
+
+    def _machine_observability_payload(self) -> MachineObservabilityPayload:
+        """Declare Traefik's journal and its Loki alert rules to a subordinate collector."""
+        return MachineObservabilityPayload(
+            schema_version=3,
+            charm_name=self.meta.name,
+            source_topology=SourceTopology(
+                model=self.model.name or "",
+                model_uuid=self.model.uuid or "",
+                application=self.app.name,
+                unit=self.unit.name,
+                charm_name=self.meta.name,
+            ),
+            # No metrics endpoint is declared. Scraped metrics would be written to
+            # Mimir through this gateway, which cannot report its own outage.
+            systemd_units=[traefik.TRAEFIK_SERVICE_NAME],
+            artifacts=build_alert_artifacts(),
         )
 
     def _pluralize(self, noun: str, count: int) -> str:

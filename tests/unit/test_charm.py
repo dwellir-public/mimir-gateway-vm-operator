@@ -8,6 +8,7 @@ from cosl import LZMABase64
 from ops import testing
 from ops.testing import PeerRelation, Relation
 
+import traefik
 from charm import MimirGatewayVmCharm
 from rule_bridge import CACHE_KEY, CACHE_VALUE_LIMIT
 
@@ -23,6 +24,7 @@ META = {
     "provides": {
         "receive-remote-write": {"interface": "prometheus_remote_write"},
         "grafana-source": {"interface": "grafana_datasource"},
+        "machine-observability": {"interface": "machine_observability"},
     },
 }
 
@@ -105,15 +107,13 @@ def test_start_renders_shared_dynamic_configs(monkeypatch):
         testing.State(relations=[backend, same_model_relation, second_relation]),
     )
     assert calls == []
-    assert len(written) == 2
-    assert all("PathPrefix(`/api/v1/push`)" in content for content in written.values())
-    assert all("PathPrefix(`/prometheus/api/v1`)" in content for content in written.values())
-    assert all(
-        "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)" in content
-        for content in written.values()
-    )
-    assert all("X-Scope-OrgID" not in content for content in written.values())
-    assert all("/tenants/" not in content for content in written.values())
+    assert set(written) == {"mimir.yml"}
+    content = written["mimir.yml"]
+    assert "PathPrefix(`/api/v1/push`)" in content
+    assert "PathPrefix(`/prometheus/api/v1`)" in content
+    assert "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)" in content
+    assert "X-Scope-OrgID" not in content
+    assert "/tenants/" not in content
     assert state.unit_status.name == "active"
 
 
@@ -308,24 +308,17 @@ def test_grafana_source_relation_keeps_shared_url_when_multiple_consumers_exist(
     assert relation_out.local_unit_data["grafana_source_host"] == "http://10.0.0.20:80/prometheus"
 
 
-def test_configure_writes_distinct_dynamic_file_per_relation(monkeypatch, tmp_path):
-    written = {}
-
-    monkeypatch.setattr("charm.traefik.ensure_directories", lambda: None)
-    monkeypatch.setattr("charm.traefik.write_static_config", lambda _content: False)
-    monkeypatch.setattr("charm.traefik.write_systemd_unit", lambda _content: False)
-    monkeypatch.setattr("charm.traefik.prune_dynamic_configs", lambda keep: False)
-    monkeypatch.setattr(
-        "charm.traefik.write_dynamic_config",
-        lambda filename, content: written.setdefault(filename, content) or True,
-    )
-    monkeypatch.setattr("charm.traefik.start", lambda: None)
-    monkeypatch.setattr("charm.traefik.get_version", lambda: None)
+def test_configure_writes_one_health_checked_route_file_for_all_consumers(monkeypatch):
     monkeypatch.setattr("charm.traefik.is_active", lambda: True)
     monkeypatch.setattr("charm.MimirGatewayVmCharm._publish_consumer_data", lambda _self: None)
 
     ctx = _context()
-    backend = _backend_relation()
+    backend = Relation(
+        "backend",
+        interface="mimir_gateway_backend",
+        remote_app_name="mimir-vm",
+        remote_app_data={"urls": '["http://10.0.0.10:9009", "http://10.0.0.11:9009"]'},
+    )
     rel1 = _remote_write_relation()
     rel2 = Relation(
         "receive-remote-write",
@@ -333,23 +326,50 @@ def test_configure_writes_distinct_dynamic_file_per_relation(monkeypatch, tmp_pa
         remote_app_name="otel",
     )
     ctx.run(ctx.on.start(), testing.State(relations=[backend, rel1, rel2]))
-    assert set(written) == {f"relation-{rel1.id}.yml", f"relation-{rel2.id}.yml"}
-    assert "PathPrefix(`/api/v1/push`)" in written[f"relation-{rel1.id}.yml"]
-    assert "PathPrefix(`/prometheus/api/v1`)" in written[f"relation-{rel1.id}.yml"]
-    assert (
-        "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)"
-        in written[f"relation-{rel1.id}.yml"]
+
+    route_files = sorted(traefik.TRAEFIK_DYNAMIC_DIR.glob("*.yml"))
+    assert [path.name for path in route_files] == ["mimir.yml"]
+    document = yaml.safe_load(route_files[0].read_text())
+    assert set(document["http"]["services"]) == {"mimir"}
+    load_balancer = document["http"]["services"]["mimir"]["loadBalancer"]
+    assert load_balancer["healthCheck"]["path"] == "/ready"
+    assert load_balancer["servers"] == [
+        {"url": "http://10.0.0.10:9009"},
+        {"url": "http://10.0.0.11:9009"},
+    ]
+
+
+def test_upgrade_replaces_legacy_relation_route_files_with_shared_route(monkeypatch):
+    monkeypatch.setattr("charm.traefik.is_active", lambda: True)
+    monkeypatch.setattr(
+        "charm.MimirGatewayVmCharm._publish_consumer_data",
+        lambda _self, source_relation=None: None,
     )
-    assert "X-Scope-OrgID" not in written[f"relation-{rel1.id}.yml"]
-    assert "/tenants/" not in written[f"relation-{rel1.id}.yml"]
-    assert "PathPrefix(`/api/v1/push`)" in written[f"relation-{rel2.id}.yml"]
-    assert "PathPrefix(`/prometheus/api/v1`)" in written[f"relation-{rel2.id}.yml"]
-    assert (
-        "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)"
-        in written[f"relation-{rel2.id}.yml"]
+    traefik.ensure_directories()
+    legacy = traefik.TRAEFIK_DYNAMIC_DIR / "relation-7.yml"
+    legacy.write_text("http:\n", encoding="utf-8")
+
+    ctx = _context()
+    ctx.run(
+        ctx.on.upgrade_charm(),
+        testing.State(relations=[_backend_relation(), _remote_write_relation()]),
     )
-    assert "X-Scope-OrgID" not in written[f"relation-{rel2.id}.yml"]
-    assert "/tenants/" not in written[f"relation-{rel2.id}.yml"]
+
+    assert not legacy.exists()
+    shared = traefik.TRAEFIK_DYNAMIC_DIR / "mimir.yml"
+    assert "healthCheck" in shared.read_text()
+
+
+def test_configure_removes_shared_route_when_no_consumer_remains(monkeypatch):
+    monkeypatch.setattr("charm.traefik.is_active", lambda: True)
+    traefik.ensure_directories()
+    shared = traefik.TRAEFIK_DYNAMIC_DIR / "mimir.yml"
+    shared.write_text("http:\n", encoding="utf-8")
+
+    ctx = _context()
+    ctx.run(ctx.on.config_changed(), testing.State(relations=[_backend_relation()]))
+
+    assert not shared.exists()
 
 
 def test_show_gateway_routes_action_reports_shared_urls(monkeypatch):
@@ -378,8 +398,8 @@ def test_show_gateway_routes_action_reports_shared_urls(monkeypatch):
             "query-url": "http://10.0.0.20:80/prometheus",
             "relation-id": relation.id,
             "remote-app": "alloy-vm",
-            "route-file": f"relation-{relation.id}.yml",
-            "route-name": f"relation-{relation.id}",
+            "route-file": "mimir.yml",
+            "route-name": "mimir",
             "write-url": "http://10.0.0.20:80/api/v1/push",
         }
     ]
@@ -499,7 +519,7 @@ def test_backend_relation_changed_reconciles_gateway(monkeypatch):
     state = ctx.run(ctx.on.relation_changed(backend), testing.State(relations=[backend, relation]))
     assert state.workload_version == "3.6.2"
     assert state.unit_status.name == "active"
-    assert state.unit_status.message == "gateway ready: 1 active backend, 1 consumer served"
+    assert state.unit_status.message == "gateway ready: 1 configured backend, 1 consumer served"
 
 
 def test_remote_write_relation_changed_with_consumer_metadata_preserves_status(monkeypatch):
@@ -525,14 +545,16 @@ def test_remote_write_relation_changed_with_consumer_metadata_preserves_status(m
         ctx.on.relation_changed(relation),
         testing.State(
             relations=[backend, relation],
-            unit_status=testing.ActiveStatus("gateway ready: 1 active backend, 1 consumer served"),
+            unit_status=testing.ActiveStatus(
+                "gateway ready: 1 configured backend, 1 consumer served"
+            ),
         ),
     )
 
     assert configure_calls == []
     assert state.workload_version == "3.6.2"
     assert state.unit_status.name == "active"
-    assert state.unit_status.message == "gateway ready: 1 active backend, 1 consumer served"
+    assert state.unit_status.message == "gateway ready: 1 configured backend, 1 consumer served"
 
 
 def test_remote_write_rule_change_is_bridged_without_reconfiguring_traefik(monkeypatch):
@@ -566,7 +588,9 @@ def test_remote_write_rule_change_is_bridged_without_reconfiguring_traefik(monke
         testing.State(
             relations=[backend, source, destination],
             leader=True,
-            unit_status=testing.ActiveStatus("gateway ready: 1 active backend, 1 consumer served"),
+            unit_status=testing.ActiveStatus(
+                "gateway ready: 1 configured backend, 1 consumer served"
+            ),
         ),
     )
 
@@ -1472,3 +1496,129 @@ def test_follower_recovers_on_peer_cache_change_without_app_writes(monkeypatch, 
     assert recovered.unit_status.name == ("active" if committed_cache == "valid" else "waiting")
     for relation in before:
         assert recovered.get_relation(relation.id).local_app_data == relation.local_app_data
+
+
+def _server_up(**readiness: int) -> str:
+    return "".join(
+        f'traefik_service_server_up{{service="mimir@file",url="http://{host}:9009"}} {value}\n'
+        for host, value in readiness.items()
+    )
+
+
+def _three_member_backend():
+    return Relation(
+        "backend",
+        interface="mimir_gateway_backend",
+        remote_app_name="mimir-vm",
+        remote_app_data={"urls": '["http://a:9009", "http://b:9009", "http://c:9009"]'},
+    )
+
+
+@pytest.mark.parametrize(
+    ("metrics", "status", "message"),
+    [
+        (
+            _server_up(a=1, b=1, c=1),
+            "active",
+            "gateway ready: 3/3 backends ready, 1 consumer served",
+        ),
+        (
+            _server_up(a=0, b=1, c=1),
+            "active",
+            "gateway degraded: 2/3 backends ready, 1 consumer served",
+        ),
+        (
+            _server_up(a=0, b=0, c=0),
+            "blocked",
+            "no ready backends: 0/3 backends ready, 1 consumer served",
+        ),
+        # Traefik has not probed every configured member yet, or cannot be read.
+        (
+            _server_up(a=1, b=1),
+            "active",
+            "gateway ready: 3 configured backends, 1 consumer served",
+        ),
+        (None, "active", "gateway ready: 3 configured backends, 1 consumer served"),
+    ],
+)
+def test_status_reports_backends_traefik_observes_as_ready(monkeypatch, metrics, status, message):
+    monkeypatch.setattr("charm.traefik.is_active", lambda: True)
+    monkeypatch.setattr("charm.traefik.read_metrics", lambda: metrics)
+
+    state = _context().run(
+        _context().on.update_status(),
+        testing.State(relations=[_three_member_backend(), _remote_write_relation()]),
+    )
+
+    assert state.unit_status.name == status
+    assert state.unit_status.message == message
+
+
+def test_status_recovers_from_no_ready_backends(monkeypatch):
+    monkeypatch.setattr("charm.traefik.is_active", lambda: True)
+    monkeypatch.setattr("charm.traefik.read_metrics", lambda: _server_up(a=1, b=1, c=1))
+    ctx = _context()
+
+    state = ctx.run(
+        ctx.on.update_status(),
+        testing.State(
+            relations=[_three_member_backend(), _remote_write_relation()],
+            unit_status=testing.BlockedStatus(
+                "no ready backends: 0/3 backends ready, 1 consumer served"
+            ),
+        ),
+    )
+
+    assert state.unit_status == testing.ActiveStatus(
+        "gateway ready: 3/3 backends ready, 1 consumer served"
+    )
+
+
+def test_charmcraft_declares_machine_observability_endpoint():
+    manifest = yaml.safe_load((REPOSITORY_ROOT / "charmcraft.yaml").read_text())
+
+    assert manifest["provides"]["machine-observability"]["interface"] == "machine_observability"
+
+
+def _observability_relation():
+    return Relation(
+        "machine-observability",
+        interface="machine_observability",
+        remote_app_name="alloy-sub",
+    )
+
+
+@pytest.mark.parametrize("event_name", ["relation_joined", "upgrade_charm", "leader_elected"])
+def test_leader_declares_only_the_traefik_journal_to_collector(event_name):
+    ctx = _context()
+    relation = _observability_relation()
+    event = (
+        ctx.on.relation_joined(relation)
+        if event_name == "relation_joined"
+        else getattr(ctx.on, event_name)()
+    )
+
+    state = ctx.run(event, testing.State(relations=[relation], leader=True))
+
+    payload = json.loads(state.get_relation(relation.id).local_app_data["payload"])
+    assert payload["schema_version"] == 3
+    assert [(a["artifact_type"], a["artifact_id"]) for a in payload["artifacts"]] == [
+        ("loki_alert_rules", "mimir-gateway-logs")
+    ]
+    assert payload["charm_name"] == "mimir-gateway-vm"
+    assert payload["source_topology"]["application"] == "mimir-gateway-vm"
+    assert payload["source_topology"]["unit"] == "mimir-gateway-vm/0"
+    assert payload["metrics_endpoints"] == []
+    assert payload["systemd_units"] == ["traefik.service"]
+    assert payload["log_files"] == []
+
+
+def test_follower_does_not_write_machine_observability_data():
+    ctx = _context()
+    relation = _observability_relation()
+
+    state = ctx.run(
+        ctx.on.relation_joined(relation), testing.State(relations=[relation], leader=False)
+    )
+
+    assert state.get_relation(relation.id).local_app_data == {}

@@ -9,16 +9,18 @@ import tarfile
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
-from urllib.request import urlretrieve
+from urllib.request import urlopen, urlretrieve
 
 from config_builder import (
     TRAEFIK_CONFIG_DIR,
     TRAEFIK_DYNAMIC_DIR,
+    TRAEFIK_METRICS_PORT,
     TRAEFIK_STATIC_CONFIG_PATH,
     TRAEFIK_SYSTEMD_UNIT_PATH,
 )
 
 TRAEFIK_BINARY_PATH = Path("/usr/local/bin/traefik")
+TRAEFIK_SERVICE_NAME = "traefik.service"
 TRAEFIK_VERSION = "3.6.2"
 TRAEFIK_DOWNLOAD_URL = (
     "https://github.com/traefik/traefik/releases/download/"
@@ -159,3 +161,13 @@ def get_version() -> str | None:
         if line.startswith("Version:"):
             return line.split(":", 1)[1].strip()
     return None
+
+
+def read_metrics(*, timeout: float = 2) -> str | None:
+    """Return Traefik's Prometheus metrics, or None when they cannot be read."""
+    url = f"http://127.0.0.1:{TRAEFIK_METRICS_PORT}/metrics"
+    try:
+        with urlopen(url, timeout=timeout) as response:
+            return response.read().decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None

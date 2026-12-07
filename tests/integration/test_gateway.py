@@ -60,7 +60,7 @@ def test_gateway_action_reports_shared_mapping(
     assert len(mappings) == 1
     assert mappings[0]["remote-app"] == "alloy-vm"
     assert mappings[0]["backend-urls"] == ["http://10.0.0.10:9009"]
-    assert mappings[0]["route-file"] == f"relation-{mappings[0]['relation-id']}.yml"
-    assert mappings[0]["route-name"] == f"relation-{mappings[0]['relation-id']}"
+    assert mappings[0]["route-file"] == "mimir.yml"
+    assert mappings[0]["route-name"] == "mimir"
     assert mappings[0]["write-url"].endswith("/api/v1/push")
     assert mappings[0]["query-url"].endswith("/prometheus")

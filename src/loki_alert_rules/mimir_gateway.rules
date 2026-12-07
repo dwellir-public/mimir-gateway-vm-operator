@@ -1,0 +1,48 @@
+{
+  "groups": [
+    {
+      "name": "mimir-gateway-backends",
+      "rules": [
+        {
+          "alert": "MimirGatewayBackendNotReady",
+          "expr": "sum by (juju_model_uuid, juju_application, juju_unit, targetURL) (count_over_time({%%juju_topology%%} |= `Health check failed` | json | message=`Health check failed.` [2m])) > 0",
+          "for": "5m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "[GRA-0027] Mimir gateway excludes backend {{ $labels.targetURL }}",
+            "description": "Traefik readiness probes of {{ $labels.targetURL }} have failed for 5 minutes, so the gateway routes no traffic to that Mimir member. Other members keep serving. Check the Mimir process and its /ready endpoint on that member.",
+            "runbook_url": "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/gra_0027_mimir_gateway_backend_health"
+          }
+        },
+        {
+          "alert": "MimirGatewayNoReadyBackends",
+          "expr": "sum by (juju_model_uuid, juju_application, juju_unit) (count_over_time({%%juju_topology%%} |= `DownstreamStatus` | json | DownstreamStatus=`503` | OriginStatus=`0` [2m])) > 0",
+          "for": "2m",
+          "labels": {
+            "severity": "critical"
+          },
+          "annotations": {
+            "summary": "[GRA-0027] Mimir gateway has no ready backend",
+            "description": "The gateway has answered client requests with 503 for 2 minutes because no Mimir member passes its readiness probe. Remote writes and queries through this gateway are failing.",
+            "runbook_url": "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/gra_0027_mimir_gateway_backend_health"
+          }
+        },
+        {
+          "alert": "MimirGatewayServerErrors",
+          "expr": "sum by (juju_model_uuid, juju_application, juju_unit, RouterName) (count_over_time({%%juju_topology%%} |= `DownstreamStatus` | json | DownstreamStatus=~`5..` [5m])) > 30",
+          "for": "10m",
+          "labels": {
+            "severity": "warning"
+          },
+          "annotations": {
+            "summary": "[GRA-0027] Mimir gateway route {{ $labels.RouterName }} returns server errors",
+            "description": "More than 30 requests per 5 minutes on {{ $labels.RouterName }} have ended in a 5xx status for 10 minutes. The access log entries name the backend that answered each request.",
+            "runbook_url": "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/gra_0027_mimir_gateway_backend_health"
+          }
+        }
+      ]
+    }
+  ]
+}
