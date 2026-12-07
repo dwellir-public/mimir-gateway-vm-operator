@@ -37,5 +37,9 @@ def test_every_rule_is_scoped_to_the_gateway_and_explains_itself():
     for rule in _rules().values():
         assert "{%%juju_topology%%}" in rule["expr"]
         assert set(rule) == {"alert", "expr", "for", "labels", "annotations"}
-        assert rule["annotations"]["summary"]
+        assert rule["annotations"]["summary"].startswith("[GRA-0027] ")
         assert rule["annotations"]["description"]
+        assert rule["annotations"]["runbook_url"] == (
+            "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/"
+            "gra_0027_mimir_gateway_backend_health"
+        )

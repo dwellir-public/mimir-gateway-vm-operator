@@ -120,7 +120,7 @@ These rules read the journal, so they cannot fire when the gateway machine or
 Traefik itself is down, or when Loki or its collector is unavailable. That case
 needs a probe from outside this stack. `MimirGatewayNoReadyBackends` relies on
 clients sending requests, which remote-write consumers do continuously. The
-rules carry no `runbook_url` yet.
+rules link to runbook GRA-0027 in the internal docs.
 
 The relation deliberately declares no metrics endpoint. Scraped gateway metrics
 would be written to Mimir through this gateway, so they would stop arriving in

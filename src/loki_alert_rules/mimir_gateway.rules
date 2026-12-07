@@ -11,8 +11,9 @@
             "severity": "warning"
           },
           "annotations": {
-            "summary": "Mimir gateway excludes backend {{ $labels.targetURL }}",
-            "description": "Traefik readiness probes of {{ $labels.targetURL }} have failed for 5 minutes, so the gateway routes no traffic to that Mimir member. Other members keep serving. Check the Mimir process and its /ready endpoint on that member."
+            "summary": "[GRA-0027] Mimir gateway excludes backend {{ $labels.targetURL }}",
+            "description": "Traefik readiness probes of {{ $labels.targetURL }} have failed for 5 minutes, so the gateway routes no traffic to that Mimir member. Other members keep serving. Check the Mimir process and its /ready endpoint on that member.",
+            "runbook_url": "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/gra_0027_mimir_gateway_backend_health"
           }
         },
         {
@@ -23,8 +24,9 @@
             "severity": "critical"
           },
           "annotations": {
-            "summary": "Mimir gateway has no ready backend",
-            "description": "The gateway has answered client requests with 503 for 2 minutes because no Mimir member passes its readiness probe. Remote writes and queries through this gateway are failing."
+            "summary": "[GRA-0027] Mimir gateway has no ready backend",
+            "description": "The gateway has answered client requests with 503 for 2 minutes because no Mimir member passes its readiness probe. Remote writes and queries through this gateway are failing.",
+            "runbook_url": "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/gra_0027_mimir_gateway_backend_health"
           }
         },
         {
@@ -35,8 +37,9 @@
             "severity": "warning"
           },
           "annotations": {
-            "summary": "Mimir gateway route {{ $labels.RouterName }} returns server errors",
-            "description": "More than 30 requests per 5 minutes on {{ $labels.RouterName }} have ended in a 5xx status for 10 minutes. The access log entries name the backend that answered each request."
+            "summary": "[GRA-0027] Mimir gateway route {{ $labels.RouterName }} returns server errors",
+            "description": "More than 30 requests per 5 minutes on {{ $labels.RouterName }} have ended in a 5xx status for 10 minutes. The access log entries name the backend that answered each request.",
+            "runbook_url": "https://docs.internal.dwellir.com/docs/operations/grafana_alert_runbooks/gra_0027_mimir_gateway_backend_health"
           }
         }
       ]
