@@ -1589,7 +1589,7 @@ def _observability_relation():
 
 
 @pytest.mark.parametrize("event_name", ["relation_joined", "upgrade_charm", "leader_elected"])
-def test_leader_declares_traefik_metrics_and_journal_to_collector(event_name):
+def test_leader_declares_only_the_traefik_journal_to_collector(event_name):
     ctx = _context()
     relation = _observability_relation()
     event = (
@@ -1605,16 +1605,7 @@ def test_leader_declares_traefik_metrics_and_journal_to_collector(event_name):
     assert payload["charm_name"] == "mimir-gateway-vm"
     assert payload["source_topology"]["application"] == "mimir-gateway-vm"
     assert payload["source_topology"]["unit"] == "mimir-gateway-vm/0"
-    assert payload["metrics_endpoints"] == [
-        {
-            "targets": ["localhost:8082"],
-            "path": "/metrics",
-            "scheme": "http",
-            "interval": "",
-            "timeout": "",
-            "tls": {},
-        }
-    ]
+    assert payload["metrics_endpoints"] == []
     assert payload["systemd_units"] == ["traefik.service"]
     assert payload["log_files"] == []
 

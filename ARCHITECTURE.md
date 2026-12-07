@@ -87,8 +87,8 @@ backends Traefik currently routes to:
 Readiness is unknown until Traefik has probed every configured backend, which
 takes up to one probe interval after a route change, and whenever no consumer is
 related, because no route exists then. Unit status is only refreshed when a hook
-runs, so it can lag by one `update-status` interval. Alert on the metrics, not
-on unit status.
+runs, so it can lag by one `update-status` interval. Alert on the journal in
+Loki, not on unit status.
 
 Traefik writes a JSON access log entry to the journal for each request that
 ends in a `4xx` or `5xx` status. An entry holds the start time, client address,
@@ -99,12 +99,18 @@ Traefik's `Health check failed` log lines and in `traefik_service_server_up`. Re
 bodies are never logged, so PromQL expressions and remote-write contents do not
 reach the logs. Successful requests are not logged.
 
-The `machine-observability` relation declares the metrics endpoint and the
-`traefik.service` journal to a machine-subordinate collector such as
-`alloy-sub`. Only the leader publishes the declaration. Metrics collected this
-way travel through this gateway to the Mimir it fronts, so they cannot report a
-complete outage of that path. Detecting a complete outage needs a probe that
-runs outside this stack.
+The `machine-observability` relation declares the `traefik.service` journal to
+a machine-subordinate collector such as `alloy-sub`, which ships it to Loki.
+Only the leader publishes the declaration. The journal holds the access log
+entries above and a `Health check failed` line for every failed probe of a
+member, so Loki rules can alert on failed requests and excluded members.
+
+The relation deliberately declares no metrics endpoint. Scraped gateway metrics
+would be written to Mimir through this gateway, so they would stop arriving in
+exactly the outage they should report. Logs travel to Loki on a separate path.
+For the same reason, do not relate the gateway's collector to the gateway's own
+`receive-remote-write` endpoint. The loopback metrics listener remains for unit
+status and for inspection on the machine.
 
 Adding the metrics listener and access log changes Traefik's static
 configuration, so upgrading from a revision without them restarts Traefik once.

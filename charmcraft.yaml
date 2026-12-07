@@ -28,7 +28,7 @@ provides:
   machine-observability:
     interface: machine_observability
     optional: true
-    description: Declare Traefik metrics and journal sources to a machine-subordinate collector.
+    description: Declare the Traefik journal to a machine-subordinate collector that ships it to Loki.
 
 requires:
   backend:

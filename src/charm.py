@@ -15,7 +15,6 @@ import ops
 from charms.dwellir_observability.v0.machine_observability import (
     MachineObservabilityPayload,
     MachineObservabilityProvider,
-    MetricsEndpoint,
     SourceTopology,
 )
 from charms.prometheus_k8s.v1.prometheus_remote_write import PrometheusRemoteWriteConsumer
@@ -23,7 +22,6 @@ from charms.prometheus_k8s.v1.prometheus_remote_write import PrometheusRemoteWri
 import traefik
 from backend_health import summarize
 from config_builder import (
-    TRAEFIK_METRICS_PORT,
     format_backend_url,
     render_dynamic_config,
     render_static_config,
@@ -453,7 +451,7 @@ class MimirGatewayVmCharm(ops.CharmBase):
             self.unit.status = ops.ActiveStatus(f"gateway ready: {ratio}, {served}")
 
     def _machine_observability_payload(self) -> MachineObservabilityPayload:
-        """Declare Traefik's metrics and journal to a machine-subordinate collector."""
+        """Declare Traefik's journal to a machine-subordinate collector for Loki."""
         return MachineObservabilityPayload(
             schema_version=2,
             charm_name=self.meta.name,
@@ -464,13 +462,8 @@ class MimirGatewayVmCharm(ops.CharmBase):
                 unit=self.unit.name,
                 charm_name=self.meta.name,
             ),
-            metrics_endpoints=[
-                MetricsEndpoint(
-                    targets=[f"localhost:{TRAEFIK_METRICS_PORT}"],
-                    path="/metrics",
-                    scheme="http",
-                )
-            ],
+            # No metrics endpoint is declared. Scraped metrics would be written to
+            # Mimir through this gateway, which cannot report its own outage.
             systemd_units=[traefik.TRAEFIK_SERVICE_NAME],
         )
 

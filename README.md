@@ -43,13 +43,16 @@ For operational inspection, `show-gateway-routes` reports:
 - `grafana-source` (provided): `grafana_datasource`
 - `machine-observability` (provided): `machine_observability`
 
-`machine-observability` declares Traefik's loopback metrics endpoint
-(`localhost:8082/metrics`) and the `traefik.service` journal to a subordinate
-collector:
+`machine-observability` declares the `traefik.service` journal to a subordinate
+collector, which ships it to Loki. It declares no metrics endpoint: gateway
+metrics would be written to Mimir through this gateway, which cannot report its
+own outage. Relate the collector to Loki, not to this gateway's
+`receive-remote-write`:
 
 ```bash
 juju integrate mimir-gateway-vm:juju-info alloy-sub:juju-info
 juju integrate mimir-gateway-vm:machine-observability alloy-sub:machine-observability
+juju integrate alloy-sub:send-loki-logs <loki>:loki_push_api
 ```
 
 Unit status reports how many configured backends are ready, for example
