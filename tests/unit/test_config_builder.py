@@ -22,6 +22,12 @@ def test_render_static_config_serves_metrics_on_loopback_only():
     }
 
 
+def test_render_static_config_writes_structured_logs_for_alert_rules():
+    document = yaml.safe_load(render_static_config(entrypoint_port=80))
+
+    assert document["log"] == {"level": "INFO", "format": "json"}
+
+
 def test_render_static_config_logs_failed_requests_without_request_contents():
     access_log = yaml.safe_load(render_static_config(entrypoint_port=80))["accessLog"]
 

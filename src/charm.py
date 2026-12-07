@@ -27,6 +27,7 @@ from config_builder import (
     render_static_config,
     render_systemd_unit,
 )
+from observability import build_alert_artifacts
 from remote_write import RemoteWriteProvider
 from rule_bridge import PrometheusRuleBridge
 
@@ -451,9 +452,9 @@ class MimirGatewayVmCharm(ops.CharmBase):
             self.unit.status = ops.ActiveStatus(f"gateway ready: {ratio}, {served}")
 
     def _machine_observability_payload(self) -> MachineObservabilityPayload:
-        """Declare Traefik's journal to a machine-subordinate collector for Loki."""
+        """Declare Traefik's journal and its Loki alert rules to a subordinate collector."""
         return MachineObservabilityPayload(
-            schema_version=2,
+            schema_version=3,
             charm_name=self.meta.name,
             source_topology=SourceTopology(
                 model=self.model.name or "",
@@ -465,6 +466,7 @@ class MimirGatewayVmCharm(ops.CharmBase):
             # No metrics endpoint is declared. Scraped metrics would be written to
             # Mimir through this gateway, which cannot report its own outage.
             systemd_units=[traefik.TRAEFIK_SERVICE_NAME],
+            artifacts=build_alert_artifacts(),
         )
 
     def _pluralize(self, noun: str, count: int) -> str:

@@ -105,6 +105,23 @@ Only the leader publishes the declaration. The journal holds the access log
 entries above and a `Health check failed` line for every failed probe of a
 member, so Loki rules can alert on failed requests and excluded members.
 
+Traefik logs in JSON so that rules can read fields such as the failing member's
+`targetURL`. The relation also carries the Loki alert rules in
+`src/loki_alert_rules/mimir_gateway.rules`. The collector scopes them to this
+unit and delivers them to Loki's ruler:
+
+| Alert | Severity | Fires when |
+| -- | -- | -- |
+| `MimirGatewayBackendNotReady` | warning | Readiness probes of one member have failed for 5 minutes. Labelled with the member's `targetURL`. |
+| `MimirGatewayNoReadyBackends` | critical | The gateway has answered requests with `503` for 2 minutes because no member is ready. |
+| `MimirGatewayServerErrors` | warning | More than 30 requests per 5 minutes on one route have ended in `5xx` for 10 minutes. |
+
+These rules read the journal, so they cannot fire when the gateway machine or
+Traefik itself is down, or when Loki or its collector is unavailable. That case
+needs a probe from outside this stack. `MimirGatewayNoReadyBackends` relies on
+clients sending requests, which remote-write consumers do continuously. The
+rules carry no `runbook_url` yet.
+
 The relation deliberately declares no metrics endpoint. Scraped gateway metrics
 would be written to Mimir through this gateway, so they would stop arriving in
 exactly the outage they should report. Logs travel to Loki on a separate path.

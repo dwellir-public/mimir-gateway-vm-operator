@@ -65,6 +65,8 @@ def render_static_config(*, entrypoint_port: int, metrics_port: int = TRAEFIK_ME
         "",
         "log:",
         "  level: INFO",
+        # Alert rules read fields such as targetURL from these lines.
+        "  format: json",
         "",
         "metrics:",
         "  prometheus:",

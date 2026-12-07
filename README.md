@@ -55,6 +55,10 @@ juju integrate mimir-gateway-vm:machine-observability alloy-sub:machine-observab
 juju integrate alloy-sub:send-loki-logs <loki>:loki_push_api
 ```
 
+The same relation ships three Loki alert rules for the gateway:
+`MimirGatewayBackendNotReady`, `MimirGatewayNoReadyBackends`, and
+`MimirGatewayServerErrors`.
+
 Unit status reports how many configured backends are ready, for example
 `gateway degraded: 2/3 backends ready`. See `ARCHITECTURE.md` for the status
 meanings, the access log fields, and the limits of monitoring the gateway

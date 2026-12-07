@@ -192,7 +192,10 @@ class Gateway:
         entries = []
         for line in self.log_path.read_text(encoding="utf-8").splitlines():
             if line.startswith("{"):
-                entries.append(json.loads(line))
+                entry = json.loads(line)
+                # Traefik's own log lines are JSON as well; requests carry a status.
+                if "DownstreamStatus" in entry:
+                    entries.append(entry)
         return entries
 
     def wait_until_serving(self) -> None:

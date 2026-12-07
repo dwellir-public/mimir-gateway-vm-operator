@@ -1601,7 +1601,10 @@ def test_leader_declares_only_the_traefik_journal_to_collector(event_name):
     state = ctx.run(event, testing.State(relations=[relation], leader=True))
 
     payload = json.loads(state.get_relation(relation.id).local_app_data["payload"])
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
+    assert [(a["artifact_type"], a["artifact_id"]) for a in payload["artifacts"]] == [
+        ("loki_alert_rules", "mimir-gateway-logs")
+    ]
     assert payload["charm_name"] == "mimir-gateway-vm"
     assert payload["source_topology"]["application"] == "mimir-gateway-vm"
     assert payload["source_topology"]["unit"] == "mimir-gateway-vm/0"
