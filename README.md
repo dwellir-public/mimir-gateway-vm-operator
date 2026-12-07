@@ -41,6 +41,21 @@ For operational inspection, `show-gateway-routes` reports:
 - `receive-remote-write` (provided): `prometheus_remote_write`
 - `mimir-alert-rules` (required): `prometheus_remote_write`
 - `grafana-source` (provided): `grafana_datasource`
+- `machine-observability` (provided): `machine_observability`
+
+`machine-observability` declares Traefik's loopback metrics endpoint
+(`localhost:8082/metrics`) and the `traefik.service` journal to a subordinate
+collector:
+
+```bash
+juju integrate mimir-gateway-vm:juju-info alloy-sub:juju-info
+juju integrate mimir-gateway-vm:machine-observability alloy-sub:machine-observability
+```
+
+Unit status reports how many configured backends are ready, for example
+`gateway degraded: 2/3 backends ready`. See `ARCHITECTURE.md` for the status
+meanings, the access log fields, and the limits of monitoring the gateway
+through itself.
 
 `backend` is the Traefik data plane and supplies backend URLs. The gateway
 publishes fixed `/api/v1/push` and `/prometheus` frontend paths on

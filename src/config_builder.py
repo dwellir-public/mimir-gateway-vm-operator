@@ -18,28 +18,70 @@ BACKEND_READINESS_PATH = "/ready"
 BACKEND_READINESS_INTERVAL = "5s"
 BACKEND_READINESS_TIMEOUT = "2s"
 
+# Metrics are served on loopback only: the public listener has no authentication.
+METRICS_ENTRYPOINT = "metrics"
+TRAEFIK_METRICS_PORT = 8082
+# Access logs record failed and retried requests only. The kept fields identify
+# the client, route, selected backend and outcome. Paths, query strings, headers
+# and bodies are never logged, so PromQL and remote-write contents stay private.
+ACCESS_LOG_FIELDS = (
+    "StartUTC",
+    "ClientHost",
+    "RequestMethod",
+    "RouterName",
+    "ServiceName",
+    "ServiceURL",
+    "DownstreamStatus",
+    "OriginStatus",
+    "Duration",
+    "RetryAttempts",
+)
 
-def render_static_config(*, entrypoint_port: int) -> str:
+
+def render_static_config(*, entrypoint_port: int, metrics_port: int = TRAEFIK_METRICS_PORT) -> str:
     """Render the static Traefik configuration."""
-    return "\n".join(
+    lines = [
+        "entryPoints:",
+        "  web:",
+        f'    address: ":{entrypoint_port}"',
+        f"  {METRICS_ENTRYPOINT}:",
+        f'    address: "127.0.0.1:{metrics_port}"',
+        "",
+        "providers:",
+        "  file:",
+        f"    directory: {TRAEFIK_DYNAMIC_DIR}",
+        "    watch: true",
+        "",
+        "api:",
+        "  dashboard: false",
+        "",
+        "log:",
+        "  level: INFO",
+        "",
+        "metrics:",
+        "  prometheus:",
+        f"    entryPoint: {METRICS_ENTRYPOINT}",
+        "    addServicesLabels: true",
+        "",
+        "accessLog:",
+        "  format: json",
+        "  filters:",
+        "    statusCodes:",
+        '      - "400-599"',
+        "    retryAttempts: true",
+        "  fields:",
+        "    defaultMode: drop",
+        "    names:",
+    ]
+    lines.extend(f"      {field}: keep" for field in ACCESS_LOG_FIELDS)
+    lines.extend(
         [
-            "entryPoints:",
-            "  web:",
-            f'    address: ":{entrypoint_port}"',
-            "",
-            "providers:",
-            "  file:",
-            f"    directory: {TRAEFIK_DYNAMIC_DIR}",
-            "    watch: true",
-            "",
-            "api:",
-            "  dashboard: false",
-            "",
-            "log:",
-            "  level: INFO",
+            "    headers:",
+            "      defaultMode: drop",
             "",
         ]
     )
+    return "\n".join(lines)
 
 
 def _validate_route_name(route_name: str) -> str:

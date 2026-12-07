@@ -25,6 +25,10 @@ provides:
   grafana-source:
     interface: grafana_datasource
     optional: true
+  machine-observability:
+    interface: machine_observability
+    optional: true
+    description: Declare Traefik metrics and journal sources to a machine-subordinate collector.
 
 requires:
   backend:

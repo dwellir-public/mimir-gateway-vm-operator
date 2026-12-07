@@ -7,6 +7,7 @@ model. Set ``TRAEFIK_BINARY`` to the path of the binary to run them.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import socket
@@ -21,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import traefik
+from backend_health import BackendReadiness, summarize
 from config_builder import (
     BACKEND_READINESS_INTERVAL,
     BACKEND_READINESS_TIMEOUT,
@@ -60,6 +62,7 @@ class MockMimirMember:
         self.name = name
         self.ready = True
         self.ready_delay = 0.0
+        self.failing = False
         self.served = 0
         self.port = _free_port()
         self._server: ThreadingHTTPServer | None = None
@@ -80,7 +83,7 @@ class MockMimirMember:
                     self._reply(200 if member.ready else 503, "ready")
                     return
                 member.served += 1
-                self._reply(200, member.name)
+                self._reply(500 if member.failing else 200, member.name)
 
             def _reply(self, status: int, body: str) -> None:
                 payload = body.encode()
@@ -109,16 +112,18 @@ class Gateway:
     def __init__(self, binary: pathlib.Path, root: pathlib.Path, members: list[MockMimirMember]):
         self.members = members
         self.port = _free_port()
+        self.metrics_port = _free_port()
+        self.log_path = root / "traefik.log"
         self.dynamic_dir = root / "dynamic"
         self.dynamic_dir.mkdir()
         static_config = root / "traefik.yml"
         static_config.write_text(
-            render_static_config(entrypoint_port=self.port).replace(
-                str(TRAEFIK_DYNAMIC_DIR), str(self.dynamic_dir)
-            ),
+            render_static_config(
+                entrypoint_port=self.port, metrics_port=self.metrics_port
+            ).replace(str(TRAEFIK_DYNAMIC_DIR), str(self.dynamic_dir)),
             encoding="utf-8",
         )
-        self._log = (root / "traefik.log").open("w", encoding="utf-8")
+        self._log = self.log_path.open("w", encoding="utf-8")
         self.process = subprocess.Popen(
             [str(binary), f"--configFile={static_config}"],
             stdout=self._log,
@@ -158,6 +163,26 @@ class Gateway:
             if status == 200:
                 answered_by[body] += 1
         return statuses, answered_by
+
+    def readiness(self):
+        """Summarize member readiness from the metrics the charm reads for status."""
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{self.metrics_port}/metrics", timeout=5
+        ) as response:
+            metrics = response.read().decode()
+        return summarize(
+            metrics,
+            service="mimir@file",
+            backend_urls=[member.url for member in self.members],
+        )
+
+    def access_log(self) -> list[dict]:
+        """Return the JSON access log entries Traefik has written so far."""
+        entries = []
+        for line in self.log_path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("{"):
+                entries.append(json.loads(line))
+        return entries
 
     def wait_until_serving(self) -> None:
         """Wait for Traefik to load the route file and answer a query."""
@@ -285,3 +310,42 @@ def test_upgrade_from_unchecked_relation_routes_excludes_failed_member(gateway, 
     assert set(answered_by) == {"member-b", "member-c"}
     assert not (gateway.dynamic_dir / "relation-7.yml").exists()
     assert gateway.process.poll() is None, "route changes must hot reload without a restart"
+
+
+def test_metrics_report_ready_members_on_loopback_metrics_port_only(serving_gateway, members):
+    # Traefik reports a member only after its first probe, so readiness is unknown
+    # for up to one interval after a route change.
+    time.sleep(SELECTION_BOUND)
+    assert serving_gateway.readiness() == BackendReadiness(configured=3, ready=3)
+
+    members[0].stop()
+    time.sleep(SELECTION_BOUND)
+    assert serving_gateway.readiness() == BackendReadiness(configured=3, ready=2)
+
+    for member in members[1:]:
+        member.stop()
+    time.sleep(SELECTION_BOUND)
+    assert serving_gateway.readiness() == BackendReadiness(configured=3, ready=0)
+
+    with pytest.raises(urllib.error.HTTPError) as public_metrics:
+        urllib.request.urlopen(f"http://127.0.0.1:{serving_gateway.port}/metrics", timeout=5)
+    assert public_metrics.value.code == 404
+
+
+def test_access_log_identifies_failing_backend_without_query_contents(serving_gateway, members):
+    serving_gateway.sample()
+    assert serving_gateway.access_log() == [], "successful requests must not be logged"
+
+    members[0].failing = True
+    statuses, _answered_by = serving_gateway.sample()
+    assert statuses[500] > 0
+    time.sleep(1)
+
+    entries = serving_gateway.access_log()
+    assert len(entries) == statuses[500]
+    assert {entry["ServiceURL"] for entry in entries} == {members[0].url}
+    assert {entry["DownstreamStatus"] for entry in entries} == {500}
+    assert {entry["RouterName"] for entry in entries} == {"mimir-query@file"}
+    assert {entry["ClientHost"] for entry in entries} == {"127.0.0.1"}
+    assert "vector" not in serving_gateway.log_path.read_text(encoding="utf-8")
+    assert not {"RequestPath", "RequestLine"} & set().union(*entries)

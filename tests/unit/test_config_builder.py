@@ -9,6 +9,32 @@ def test_render_static_config_includes_entrypoint():
     assert 'address: ":80"' in rendered
 
 
+def test_render_static_config_serves_metrics_on_loopback_only():
+    document = yaml.safe_load(render_static_config(entrypoint_port=80))
+
+    assert document["entryPoints"] == {
+        "web": {"address": ":80"},
+        "metrics": {"address": "127.0.0.1:8082"},
+    }
+    assert document["metrics"]["prometheus"] == {
+        "entryPoint": "metrics",
+        "addServicesLabels": True,
+    }
+
+
+def test_render_static_config_logs_failed_requests_without_request_contents():
+    access_log = yaml.safe_load(render_static_config(entrypoint_port=80))["accessLog"]
+
+    assert access_log["format"] == "json"
+    assert access_log["filters"] == {"statusCodes": ["400-599"], "retryAttempts": True}
+    assert access_log["fields"]["defaultMode"] == "drop"
+    assert access_log["fields"]["headers"] == {"defaultMode": "drop"}
+    kept = access_log["fields"]["names"]
+    assert set(kept.values()) == {"keep"}
+    assert {"ClientHost", "RouterName", "ServiceURL", "DownstreamStatus"} <= set(kept)
+    assert not {"RequestPath", "RequestLine", "ClientUsername"} & set(kept)
+
+
 def test_render_dynamic_config_includes_shared_push_query_and_read_only_ruler_routes():
     rendered = render_dynamic_config(
         route_name="shared",

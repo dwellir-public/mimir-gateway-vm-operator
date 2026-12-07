@@ -12,10 +12,18 @@ from dataclasses import dataclass
 from typing import TypeGuard
 
 import ops
+from charms.dwellir_observability.v0.machine_observability import (
+    MachineObservabilityPayload,
+    MachineObservabilityProvider,
+    MetricsEndpoint,
+    SourceTopology,
+)
 from charms.prometheus_k8s.v1.prometheus_remote_write import PrometheusRemoteWriteConsumer
 
 import traefik
+from backend_health import summarize
 from config_builder import (
+    TRAEFIK_METRICS_PORT,
     format_backend_url,
     render_dynamic_config,
     render_static_config,
@@ -52,6 +60,20 @@ class MimirGatewayVmCharm(ops.CharmBase):
             forward_alert_rules=False,
         )
         self.rule_bridge = PrometheusRuleBridge(self)
+        # The library writes the application databag on every refresh, which only
+        # the leader may do, so followers get no payload factory.
+        self.machine_observability = MachineObservabilityProvider(
+            self,
+            payload_factory=(
+                self._machine_observability_payload if self.unit.is_leader() else None
+            ),
+            # The library annotates bound events as HookEvent.
+            refresh_events=[  # pyright: ignore[reportArgumentType]
+                self.on.config_changed,
+                self.on.upgrade_charm,
+                self.on.leader_elected,
+            ],
+        )
         framework.observe(self.on.install, self._on_install)
         framework.observe(self.on.start, self._on_start)
         framework.observe(self.on.config_changed, self._on_config_changed)
@@ -407,12 +429,49 @@ class MimirGatewayVmCharm(ops.CharmBase):
         if backend is None:
             self.unit.status = ops.WaitingStatus("waiting for backend relation data")
             return
-        backend_count = len(backend.urls)
-        tenant_count = len(self._remote_write_relations())
-        self.unit.status = ops.ActiveStatus(
-            "gateway ready: "
-            f"{backend_count} active {self._pluralize('backend', backend_count)}, "
-            f"{tenant_count} {self._pluralize('consumer', tenant_count)} served"
+        consumers = len(self._remote_write_relations())
+        served = f"{consumers} {self._pluralize('consumer', consumers)} served"
+        readiness = summarize(
+            traefik.read_metrics(),
+            service=f"{SHARED_ROUTE_NAME}@file",
+            backend_urls=backend.urls,
+        )
+        if readiness is None:
+            # Relation data lists members; it does not show that they can serve.
+            configured = len(backend.urls)
+            self.unit.status = ops.ActiveStatus(
+                f"gateway ready: {configured} configured "
+                f"{self._pluralize('backend', configured)}, {served}"
+            )
+            return
+        ratio = f"{readiness.ready}/{readiness.configured} backends ready"
+        if readiness.ready == 0:
+            self.unit.status = ops.BlockedStatus(f"no ready backends: {ratio}, {served}")
+        elif readiness.ready < readiness.configured:
+            self.unit.status = ops.ActiveStatus(f"gateway degraded: {ratio}, {served}")
+        else:
+            self.unit.status = ops.ActiveStatus(f"gateway ready: {ratio}, {served}")
+
+    def _machine_observability_payload(self) -> MachineObservabilityPayload:
+        """Declare Traefik's metrics and journal to a machine-subordinate collector."""
+        return MachineObservabilityPayload(
+            schema_version=2,
+            charm_name=self.meta.name,
+            source_topology=SourceTopology(
+                model=self.model.name or "",
+                model_uuid=self.model.uuid or "",
+                application=self.app.name,
+                unit=self.unit.name,
+                charm_name=self.meta.name,
+            ),
+            metrics_endpoints=[
+                MetricsEndpoint(
+                    targets=[f"localhost:{TRAEFIK_METRICS_PORT}"],
+                    path="/metrics",
+                    scheme="http",
+                )
+            ],
+            systemd_units=[traefik.TRAEFIK_SERVICE_NAME],
         )
 
     def _pluralize(self, noun: str, count: int) -> str:

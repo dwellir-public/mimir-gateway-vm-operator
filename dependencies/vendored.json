@@ -1,5 +1,22 @@
 [
   {
+    "path": "lib/charms/dwellir_observability/v0/machine_observability.py",
+    "sha256": "1ee5c616d6b863fc1b93c5515fdc4e1ca9c1d41251fdd6b28814d2706e668f7f",
+    "library": {
+      "LIBID": "0b7d5c45f19b4b4b9876db265b31af48",
+      "LIBAPI": 0,
+      "LIBPATCH": 6
+    },
+    "scope": "runtime",
+    "upstream_path": "lib/charms/dwellir_observability/v0/machine_observability.py",
+    "repository": "https://github.com/dwellir-public/alloy-vm-operator",
+    "commit": "825a2a3b75e175e6719a8e19ac91662a8d78fe53",
+    "license": "Apache-2.0",
+    "upstream_owner_repository": "https://github.com/dwellir-public/dwellir-observability-reference",
+    "upstream_base_commit": "ce1e579aaa8acce23113a8687f1cf6f369befb63",
+    "modifications": "None: exact copy of authoritative machine-observability reference."
+  },
+  {
     "path": "lib/charms/prometheus_k8s/v1/prometheus_remote_write.py",
     "sha256": "33c1522ce3509c3f81ad74631165977c7a67a0630bbf668eee71551b29fa8362",
     "library": {

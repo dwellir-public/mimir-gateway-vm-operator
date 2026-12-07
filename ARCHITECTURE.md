@@ -62,6 +62,43 @@ Requests that reach a member in the window before it is excluded can still
 fail. Readiness also has limits: a `200` from `/ready` does not establish
 writable storage, successful ingestion, or complete query results.
 
+## Status And Observability
+
+Traefik serves Prometheus metrics on `127.0.0.1:8082/metrics`. The listener is
+loopback-only because the public listener has no authentication. The charm
+reads `traefik_service_server_up` from it to report how many configured
+backends Traefik currently routes to:
+
+| Unit status | Meaning |
+| -- | -- |
+| `active`: `gateway ready: 3/3 backends ready` | Every configured backend is ready. |
+| `active`: `gateway degraded: 2/3 backends ready` | Some backends are excluded; the rest serve. |
+| `blocked`: `no ready backends: 0/3 backends ready` | No backend can serve; clients receive `503`. |
+| `active`: `gateway ready: 3 configured backends` | Readiness is not known yet. |
+
+Readiness is unknown until Traefik has probed every configured backend, which
+takes up to one probe interval after a route change, and whenever no consumer is
+related, because no route exists then. Unit status is only refreshed when a hook
+runs, so it can lag by one `update-status` interval. Alert on the metrics, not
+on unit status.
+
+Traefik writes a JSON access log entry to the journal for each request that
+ends in a `4xx` or `5xx` status or was retried. An entry holds the start time,
+client address, method, router, selected backend URL, downstream and backend
+status, duration, and retry count. Request paths, query strings, headers, and
+bodies are never logged, so PromQL expressions and remote-write contents do not
+reach the logs. Successful requests are not logged.
+
+The `machine-observability` relation declares the metrics endpoint and the
+`traefik.service` journal to a machine-subordinate collector such as
+`alloy-sub`. Only the leader publishes the declaration. Metrics collected this
+way travel through this gateway to the Mimir it fronts, so they cannot report a
+complete outage of that path. Detecting a complete outage needs a probe that
+runs outside this stack.
+
+Adding the metrics listener and access log changes Traefik's static
+configuration, so upgrading from a revision without them restarts Traefik once.
+
 ## Upgrade And Recovery
 
 The workload distribution class is direct artifact download. Charm upgrades may
