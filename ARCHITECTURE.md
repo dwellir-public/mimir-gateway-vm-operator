@@ -58,8 +58,16 @@ ready is removed from selection within about 7 seconds. Traefik keeps probing
 excluded members and returns one to service after its next successful probe.
 When no member is ready, the gateway answers `503` immediately.
 
-Requests that reach a member in the window before it is excluded can still
-fail. Readiness also has limits: a `200` from `/ready` does not establish
+Requests that reach a member in the window before it is excluded get no
+response from it. On the query and ruler-read routes Traefik retries such a
+request on another member, up to three attempts in total, so reads keep
+succeeding while a member fails. Traefik retries only when no response arrived;
+an HTTP error status from Mimir is returned to the client unchanged. The
+remote-write route is never retried, because a write that failed in transit may
+already have been accepted. Remote-write clients see `502` for requests sent to
+the failed member during that window and apply their own retry policy.
+
+Readiness also has limits: a `200` from `/ready` does not establish
 writable storage, successful ingestion, or complete query results.
 
 ## Status And Observability
@@ -83,9 +91,11 @@ runs, so it can lag by one `update-status` interval. Alert on the metrics, not
 on unit status.
 
 Traefik writes a JSON access log entry to the journal for each request that
-ends in a `4xx` or `5xx` status or was retried. An entry holds the start time,
-client address, method, router, selected backend URL, downstream and backend
-status, duration, and retry count. Request paths, query strings, headers, and
+ends in a `4xx` or `5xx` status. An entry holds the start time, client address,
+method, router, selected backend URL, downstream and backend status, and
+duration. Traefik 3.6 reports no retry count in access logs or metrics, so a
+read that succeeded on retry leaves no entry; the failed member appears in
+Traefik's `Health check failed` log lines and in `traefik_service_server_up`. Request paths, query strings, headers, and
 bodies are never logged, so PromQL expressions and remote-write contents do not
 reach the logs. Successful requests are not logged.
 

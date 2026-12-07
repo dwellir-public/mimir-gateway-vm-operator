@@ -85,6 +85,11 @@ class MockMimirMember:
                 member.served += 1
                 self._reply(500 if member.failing else 200, member.name)
 
+            def do_POST(self):  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                member.served += 1
+                self._reply(500 if member.failing else 200, member.name)
+
             def _reply(self, status: int, body: str) -> None:
                 payload = body.encode()
                 self.send_response(status)
@@ -141,37 +146,43 @@ class Gateway:
             ),
         )
 
-    def request(self) -> tuple[int, str, float]:
-        """Send one query and return its status, body, and duration."""
+    def request(self, path: str = QUERY_PATH, data: bytes | None = None) -> tuple[int, str, float]:
+        """Send one request (a POST when it has a body) and return status, body, duration."""
         started = time.monotonic()
         try:
             with urllib.request.urlopen(
-                f"http://127.0.0.1:{self.port}{QUERY_PATH}", timeout=10
+                urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data),
+                timeout=10,
             ) as response:
                 status, body = response.status, response.read().decode()
         except urllib.error.HTTPError as error:
             status, body = error.code, error.read().decode()
         return status, body, time.monotonic() - started
 
-    def sample(self) -> tuple[Counter[int], Counter[str]]:
+    def sample(
+        self, path: str = QUERY_PATH, body: bytes | None = None
+    ) -> tuple[Counter[int], Counter[str]]:
         """Count response statuses and the members that answered successfully."""
         statuses: Counter[int] = Counter()
         answered_by: Counter[str] = Counter()
         for _ in range(SAMPLE_SIZE):
-            status, body, _duration = self.request()
+            status, body_text, _duration = self.request(path, body)
             statuses[status] += 1
             if status == 200:
-                answered_by[body] += 1
+                answered_by[body_text] += 1
         return statuses, answered_by
 
-    def readiness(self):
-        """Summarize member readiness from the metrics the charm reads for status."""
+    def metrics(self) -> str:
+        """Read Traefik's Prometheus metrics from the loopback metrics listener."""
         with urllib.request.urlopen(
             f"http://127.0.0.1:{self.metrics_port}/metrics", timeout=5
         ) as response:
-            metrics = response.read().decode()
+            return response.read().decode()
+
+    def readiness(self):
+        """Summarize member readiness from the metrics the charm reads for status."""
         return summarize(
-            metrics,
+            self.metrics(),
             service="mimir@file",
             backend_urls=[member.url for member in self.members],
         )
@@ -349,3 +360,35 @@ def test_access_log_identifies_failing_backend_without_query_contents(serving_ga
     assert {entry["ClientHost"] for entry in entries} == {"127.0.0.1"}
     assert "vector" not in serving_gateway.log_path.read_text(encoding="utf-8")
     assert not {"RequestPath", "RequestLine"} & set().union(*entries)
+
+
+def test_reads_survive_a_member_failing_between_probes(serving_gateway, members):
+    members[0].stop()
+
+    get_statuses, _answered_by = serving_gateway.sample()
+    post_statuses, _answered_by = serving_gateway.sample(
+        "/prometheus/api/v1/query", b"query=vector(1)"
+    )
+
+    assert get_statuses == {200: SAMPLE_SIZE}
+    assert post_statuses == {200: SAMPLE_SIZE}
+
+
+def test_remote_write_is_not_retried_when_a_member_fails_between_probes(serving_gateway, members):
+    members[0].stop()
+
+    statuses, _answered_by = serving_gateway.sample("/api/v1/push", b"samples")
+
+    assert statuses[502] > 0
+    assert statuses[200] + statuses[502] == SAMPLE_SIZE
+
+
+def test_error_responses_are_returned_without_retry(serving_gateway, members):
+    for member in members:
+        member.failing = True
+    served_before = sum(member.served for member in members)
+
+    statuses, _answered_by = serving_gateway.sample()
+
+    assert statuses == {500: SAMPLE_SIZE}
+    assert sum(member.served for member in members) - served_before == SAMPLE_SIZE

@@ -18,10 +18,19 @@ BACKEND_READINESS_PATH = "/ready"
 BACKEND_READINESS_INTERVAL = "5s"
 BACKEND_READINESS_TIMEOUT = "2s"
 
+# A member that fails between two probes still receives requests until the next
+# probe excludes it. Read routes retry those requests on another member. Traefik
+# retries only when no response arrived, never on an HTTP error status. The push
+# route is not retried: a write that failed in transit may have been accepted.
+READ_RETRY_ATTEMPTS = 3
+READ_RETRY_INITIAL_INTERVAL = "100ms"
+
 # Metrics are served on loopback only: the public listener has no authentication.
 METRICS_ENTRYPOINT = "metrics"
 TRAEFIK_METRICS_PORT = 8082
-# Access logs record failed and retried requests only. The kept fields identify
+# Access logs record failed requests only. Traefik 3.6 reports no retry count in
+# access logs or metrics, so a read that succeeded on retry leaves no trace; the
+# member's failed health checks are logged instead. The kept fields identify
 # the client, route, selected backend and outcome. Paths, query strings, headers
 # and bodies are never logged, so PromQL and remote-write contents stay private.
 ACCESS_LOG_FIELDS = (
@@ -34,7 +43,6 @@ ACCESS_LOG_FIELDS = (
     "DownstreamStatus",
     "OriginStatus",
     "Duration",
-    "RetryAttempts",
 )
 
 
@@ -68,7 +76,6 @@ def render_static_config(*, entrypoint_port: int, metrics_port: int = TRAEFIK_ME
         "  filters:",
         "    statusCodes:",
         '      - "400-599"',
-        "    retryAttempts: true",
         "  fields:",
         "    defaultMode: drop",
         "    names:",
@@ -144,11 +151,21 @@ def render_dynamic_config(
         "        - web",
         '      rule: "PathPrefix(`/prometheus/api/v1`)"',
         f"      service: {route_name}",
+        "      middlewares:",
+        f"        - {route_name}-read-retry",
         f"    {route_name}-ruler-read:",
         "      entryPoints:",
         "        - web",
         '      rule: "PathPrefix(`/prometheus/config/v1/rules`) && Method(`GET`)"',
         f"      service: {route_name}",
+        "      middlewares:",
+        f"        - {route_name}-read-retry",
+        "",
+        "  middlewares:",
+        f"    {route_name}-read-retry:",
+        "      retry:",
+        f"        attempts: {READ_RETRY_ATTEMPTS}",
+        f"        initialInterval: {READ_RETRY_INITIAL_INTERVAL}",
         "",
         "  services:",
         f"    {route_name}:",

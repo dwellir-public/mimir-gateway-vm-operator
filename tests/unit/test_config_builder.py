@@ -26,7 +26,7 @@ def test_render_static_config_logs_failed_requests_without_request_contents():
     access_log = yaml.safe_load(render_static_config(entrypoint_port=80))["accessLog"]
 
     assert access_log["format"] == "json"
-    assert access_log["filters"] == {"statusCodes": ["400-599"], "retryAttempts": True}
+    assert access_log["filters"] == {"statusCodes": ["400-599"]}
     assert access_log["fields"]["defaultMode"] == "drop"
     assert access_log["fields"]["headers"] == {"defaultMode": "drop"}
     kept = access_log["fields"]["names"]
@@ -130,6 +130,20 @@ def test_render_dynamic_config_routes_every_path_to_the_health_checked_service()
     document = yaml.safe_load(rendered)
     assert set(document["http"]["services"]) == {"shared"}
     assert {router["service"] for router in document["http"]["routers"].values()} == {"shared"}
+
+
+def test_render_dynamic_config_retries_transport_failures_on_read_routes_only():
+    document = yaml.safe_load(
+        render_dynamic_config(route_name="shared", backend_urls=["http://10.0.0.10:9009"])
+    )
+    routers = document["http"]["routers"]
+
+    assert document["http"]["middlewares"] == {
+        "shared-read-retry": {"retry": {"attempts": 3, "initialInterval": "100ms"}}
+    }
+    assert routers["shared-query"]["middlewares"] == ["shared-read-retry"]
+    assert routers["shared-ruler-read"]["middlewares"] == ["shared-read-retry"]
+    assert "middlewares" not in routers["shared-push"]
 
 
 @pytest.mark.parametrize(
