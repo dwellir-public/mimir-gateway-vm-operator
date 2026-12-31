@@ -35,11 +35,13 @@ The integration test deploys local charm artifacts for:
 
 By default it looks for:
 
-- `./mimir-gateway-vm_amd64.charm`
-- `../mimir-vm-operator/mimir-vm_amd64.charm`
+- `./*.charm` (exactly one file)
+- `../mimir-vm-operator/mimir-vm_ubuntu@24.04-amd64.charm`
 - `../alloy-vm-operator/alloy-vm_ubuntu@24.04-amd64.charm`
 
 Override those paths with `CHARM_PATH`, `MIMIR_CHARM_PATH`, or `ALLOY_CHARM_PATH`.
+`charmcraft pack` builds one file per supported Ubuntu version, so set
+`CHARM_PATH` to the one to test.
 
 ## Readiness routing tests
 
@@ -66,7 +68,8 @@ the gateway running the tested artifact. It creates a workload-free source on
 two existing machines and a temporary consumer model on the same controller.
 Cleanup removes only those test resources; it never destroys the retained model.
 
-Build both artifacts, then supply the target identity from `juju show-model`:
+Build both artifacts, then supply the target identity from `juju show-model`.
+Use the files that match the Ubuntu version of the gateway's machine:
 
 ```bash
 charmcraft pack --use-lxd
@@ -75,8 +78,8 @@ charmcraft pack --project-dir tests/integration/charms/rule-source --use-lxd
 TEST_MODEL=<controller>:<owner>/<test-model> \
 TEST_MODEL_UUID=<model-uuid> \
 ALLOW_RETAINED_MODEL_TESTS=1 \
-CHARM_PATH=./mimir-gateway-vm_amd64.charm \
-RULE_SOURCE_CHARM_PATH=./tests/integration/charms/rule-source/gateway-lifecycle-source_amd64.charm \
+CHARM_PATH=./mimir-gateway-vm_ubuntu@24.04-amd64.charm \
+RULE_SOURCE_CHARM_PATH=./tests/integration/charms/rule-source/gateway-lifecycle-source_ubuntu@24.04-amd64.charm \
 uv run pytest tests/integration/test_relation_lifecycle.py -v -s
 ```
 

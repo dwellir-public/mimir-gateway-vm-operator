@@ -32,4 +32,7 @@ Build the charm in this git repository using:
 charmcraft pack
 ```
 
+This builds one file per supported Ubuntu version. Set `CHARM_PATH` to the one to test when you run
+the integration tests.
+
 <!-- You may want to include any contribution/style guidelines in this document>

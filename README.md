@@ -155,7 +155,7 @@ Typical validation:
 
 ```bash
 charmcraft pack
-juju deploy ./mimir-gateway-vm_amd64.charm mimir-gateway-vm
+juju deploy ./mimir-gateway-vm_ubuntu@24.04-amd64.charm mimir-gateway-vm
 juju integrate mimir-gateway-vm:backend mimir-vm:backend
 juju integrate alloy-vm:send-remote-write mimir-gateway-vm:receive-remote-write
 juju integrate mimir-gateway-vm:mimir-alert-rules mimir-vm:receive-remote-write

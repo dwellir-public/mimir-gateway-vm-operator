@@ -7,9 +7,9 @@ description: |
   remote-write and Grafana datasource endpoints, and load-balances shared
   single-tenant traffic to one or more Mimir backends.
 
-base: ubuntu@24.04
 platforms:
-  amd64:
+  ubuntu@24.04:amd64:
+  ubuntu@26.04:amd64:
 
 parts:
   charm:

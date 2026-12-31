@@ -3,9 +3,9 @@ name: gateway-lifecycle-source
 title: Gateway lifecycle test source
 summary: Publish synthetic alert rules for gateway integration tests.
 description: Test fixture that publishes rules without installing a workload.
-base: ubuntu@24.04
 platforms:
-  amd64:
+  ubuntu@24.04:amd64:
+  ubuntu@26.04:amd64:
 parts:
   charm:
     plugin: uv
