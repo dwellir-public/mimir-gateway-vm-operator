@@ -77,8 +77,12 @@ def test_retained_gateway_cross_model_teardown(charm: pathlib.Path):
     existing_apps = set(status.apps)
     unit = next(iter(status.apps[gateway].units))
     machine = status.apps[gateway].units[unit].machine
-    other_machine = next((key for key in status.machines if key != machine), None)
-    assert other_machine is not None, "A second existing machine is needed for scale-down coverage"
+    machine_base = status.machines[machine].base
+    assert machine_base is not None
+    other_machine = next(
+        (k for k, m in status.machines.items() if k != machine and m.base == machine_base), None
+    )
+    assert other_machine is not None, "A second machine on the gateway's base is needed"
     runtime = _runtime(juju, unit)
     assert "ActiveState=active" in runtime
     mappings = json.loads(juju.run(unit, "show-gateway-routes").results["mappings"])
@@ -114,7 +118,7 @@ def test_retained_gateway_cross_model_teardown(charm: pathlib.Path):
             app=healthy,
             to=machine,
             config={"rule-name": healthy},
-            base="ubuntu@24.04",
+            base=f"{machine_base.name}@{machine_base.channel}",
         )
         created = True
         juju.integrate(f"{healthy}:send-remote-write", f"{gateway}:receive-remote-write")
@@ -148,7 +152,7 @@ def test_retained_gateway_cross_model_teardown(charm: pathlib.Path):
                 fixture_path.resolve(),
                 app=remote,
                 config={"rule-name": remote},
-                base="ubuntu@24.04",
+                base=f"{machine_base.name}@{machine_base.channel}",
                 constraints={"mem": "512M", "cores": "1"},
             )
             client.wait(lambda state: jubilant.all_active(state, remote), timeout=900)

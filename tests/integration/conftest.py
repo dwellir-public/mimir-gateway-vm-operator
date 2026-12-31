@@ -63,7 +63,7 @@ def mimir_charm() -> pathlib.Path:
     """Return the local Mimir charm artifact used as the backend provider."""
     return _resolve_charm_path(
         "MIMIR_CHARM_PATH",
-        pathlib.Path("../mimir-vm-operator/mimir-vm_amd64.charm"),
+        pathlib.Path("../mimir-vm-operator/mimir-vm_ubuntu@24.04-amd64.charm"),
     )
 
 
